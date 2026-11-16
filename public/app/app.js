@@ -85,7 +85,7 @@ const ICONS = {
   pagar: 'M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4M8 9h3v3H8zM13 13h3v3h-3zM13 9h3M8 15h3',
 };
 /* Versao do app: aparece pequena no topo. Se o servidor tiver uma mais nova (versao.json, sem cache), o selo avisa e atualiza ao tocar. */
-const APP_VERSAO = '3.4';
+const APP_VERSAO = '3.5';
 let VERSAO_SERV = null;
 function seloVersao() {
   const nova = VERSAO_SERV && VERSAO_SERV !== APP_VERSAO;
@@ -182,7 +182,7 @@ async function telaInicio() {
           h('span', { class: 'mut sm' }, 'Bitcoin Cash'), h('span', { class: 'mono' }, btc(r.bch_sats) + ' BCH' + (r.bch_brl > 0 ? ' · ≈ ' + brl(r.bch_brl) : ''))) : null,
         r.bch_pendente_sats > 0 ? h('div', { class: 'mut sm' }, 'Pendente: ' + btc(r.bch_pendente_sats) + ' BCH (aguardando confirmação)') : null,
         h('div', { class: 'row', style: 'margin-top:10px' },
-          h('a', { class: 'btn', style: 'flex:1', href: '#sacar' }, 'Sacar bitcoin'),
+          h('a', { class: 'btn', style: 'flex:1', href: '#sacar' }, 'Sacar'),
           h('button', { class: 'btn ghost', style: 'flex:1', type: 'button', onclick: telaInicio }, 'Atualizar saldo'))),
       h('div', { class: 'card' },
         h('div', { class: 'row', style: 'align-items:flex-end' }, h('div', {}, h('div', { class: 'mut sm' }, 'BTC · cotação média'), precoEl), varEl), graf, chips),
@@ -237,13 +237,26 @@ async function telaRobos() {
 }
 
 /* ---------- sacar ---------- */
-function telaSacar() {
+/* 16/11/2026: saque em BTC, BCH ou ETH. Lembra a ultima moeda escolhida (so conveniencia deste aparelho). */
+const SAQUE_MOEDAS = ['BTC', 'BCH', 'ETH'];
+// Taxa muito pequena (comum no BCH) nao aparece como "R$ 0,00": mostra em satoshis
+const taxaBrl = (vBrl, sats, m) => vBrl >= 0.01 ? brl(vBrl) : sat(sats) + ' sats (menos de R$ 0,01)';
+function moedaSaqueLembrada() { try { const m = localStorage.getItem('gn_sacar_moeda'); return SAQUE_MOEDAS.includes(m) ? m : 'BTC'; } catch (e) { return 'BTC'; } }
+function seletorSaque(atual) {
+  try { localStorage.setItem('gn_sacar_moeda', atual); } catch (e) {}
+  const nomes = { BTC: 'Bitcoin', BCH: 'Bitcoin Cash', ETH: 'Ethereum' };
+  return h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Moeda do saque', style: 'width:100%' },
+    ...SAQUE_MOEDAS.map(m => h('button', { type: 'button', role: 'tab', 'aria-selected': m === atual ? 'true' : 'false', class: m === atual ? 'on' : '', style: 'flex:1', title: nomes[m],
+      onclick: () => { if (m !== atual) location.hash = '#sacar/' + m.toLowerCase(); } }, m)));
+}
+function telaSacar(moeda) {
+  const M = moeda === 'BCH' ? 'BCH' : 'BTC', BCH = M === 'BCH';
   const S = { tipo: 'brl', valor: '', nivel: 'min', taxa: 1, cot: null, passkeys: 0, ocupado: false, seq: 0 };
   const inp = h('input', { id: 'valor', type: 'text', inputmode: 'decimal', placeholder: '0,00', autocomplete: 'off', 'aria-label': 'Valor do saque' });
   const cur = h('span', { class: 'cur' }, 'R$');
   const eq = h('div', { class: 'mut sm' }, ' ');
   const disp = h('span', { class: 'mut sm' }, '');
-  const segBrl = h('button', { type: 'button', class: 'on' }, 'R$'), segBtc = h('button', { type: 'button' }, 'BTC');
+  const segBrl = h('button', { type: 'button', class: 'on' }, 'R$'), segBtc = h('button', { type: 'button' }, M);
   const feesBox = h('div', { class: 'col' }), tipBox = h('div'), totalEl = h('span', { class: 'mono', style: 'font-size:17px;font-weight:600;color:var(--acc)' }, '—');
   const destEl = h('div', { class: 'mono', style: 'font-size:14px' }, '—');
   const erro = h('div', { class: 'err', role: 'alert' });
@@ -254,13 +267,13 @@ function telaSacar() {
   const sliderMin = h('span', {}, ''), sliderMax = h('span', {}, '');
   const sliderTempo = h('div', { class: 'mut xs', style: 'padding-top:2px' }, '');
 
-  function tipoSet(t) { S.tipo = t; segBrl.className = t === 'brl' ? 'on' : ''; segBtc.className = t === 'btc' ? 'on' : ''; cur.textContent = t === 'brl' ? 'R$' : 'BTC'; cotar(); }
+  function tipoSet(t) { S.tipo = t; segBrl.className = t === 'brl' ? 'on' : ''; segBtc.className = t === 'btc' ? 'on' : ''; cur.textContent = t === 'brl' ? 'R$' : M; cotar(); }
   segBrl.addEventListener('click', () => tipoSet('brl')); segBtc.addEventListener('click', () => tipoSet('btc'));
   const maxBtn = h('button', { class: 'btn ghost sm', type: 'button', onclick: () => { S.tipo = 'max'; inp.value = ''; inp.placeholder = 'Tudo (saldo menos a taxa)'; cotar(); } }, 'Tudo');
   let deb = null;
   inp.addEventListener('input', () => { if (S.tipo === 'max') S.tipo = segBtc.className === 'on' ? 'btc' : 'brl'; S.valor = inp.value; clearTimeout(deb); deb = setTimeout(cotar, 450); });
 
-  function pedido() { const p = { tipo: S.tipo, valor: S.valor, nivel: S.nivel }; if (S.nivel === 'custom') p.taxa = S.taxa; return p; }
+  function pedido() { const p = { moeda: M, tipo: S.tipo, valor: S.valor, nivel: S.nivel }; if (S.nivel === 'custom') p.taxa = S.taxa; return p; }
   // Tempo medido nas últimas 24 h (média · 90%); sem dados suficientes, usa a previsão pelos blocos do mempool.
   function tempoTxt(n) { return n.medido ? mins(n.medido.media_min) : mins(n.eta_min); }
   function lento(n) { return n.medido ? n.medido.p90_min > 60 : n.blocos > 2; }
@@ -268,6 +281,13 @@ function telaSacar() {
 
   function desenharTaxas() {
     const c = S.cot; if (!c) return;
+    if (BCH) {   // BCH: um nivel so de taxa (a rede quase nunca congestiona)
+      const n = c.niveis[0];
+      feesBox.replaceChildren(h('div', { class: 'card', style: 'padding:10px 14px;gap:2px;border-radius:12px' },
+        h('div', { class: 'row' }, h('span', { style: 'font-size:14px;font-weight:500;color:var(--tx2)' }, 'Taxa de rede'), h('span', { class: 'mono' }, taxaBrl(n.fee_brl, n.fee_sats, M))),
+        h('div', { class: 'mut xs' }, sat(n.taxa_satvb) + ' sat/byte · confirma em cerca de 10 min. A rede Bitcoin Cash quase nunca congestiona, então não há escolha de velocidade.')));
+      fill(tipBox, null); return;
+    }
     feesBox.replaceChildren(
       h('div', { class: 'row' }, h('span', { style: 'font-size:14px;font-weight:500;color:var(--tx2)' }, 'Velocidade do envio'),
         h('span', { class: 'mut xs' }, 'taxa mín. ' + sat(c.faixa.min) + ' · máx. ' + c.faixa.max + ' sat/vB')),
@@ -296,7 +316,7 @@ function telaSacar() {
     const n = atual(), c = S.cot;
     if (!n) { totalEl.textContent = '—'; btn.disabled = true; return; }
     totalEl.textContent = brl(n.debitado_brl);
-    eq.textContent = '≈ ' + (S.tipo === 'btc' ? brl(n.recebido_sats / 1e8 * c.preco_brl) : btc(n.recebido_sats) + ' BTC') + ' chegam ao destino · taxa ' + brl(n.fee_brl);
+    eq.textContent = '≈ ' + (S.tipo === 'btc' ? brl(n.recebido_sats / 1e8 * c.preco_brl) : btc(n.recebido_sats) + ' ' + M) + ' chegam ao destino · taxa ' + brl(n.fee_brl);
     btn.disabled = S.ocupado;
   }
   async function cotar() {
@@ -316,7 +336,7 @@ function telaSacar() {
     } catch (e) {
       if (mySeq !== S.seq) return;
       btn.disabled = true;
-      erro.textContent = e.codigo === 'sem_destino' ? 'Configure no site o endereço Bitcoin de destino (conta → saída) para poder sacar.' : e.message;
+      erro.textContent = e.codigo === 'sem_destino' ? (BCH ? 'Configure no site o endereço Bitcoin Cash de saída (⚙ Configuração) para poder sacar BCH.' : 'Configure no site o endereço Bitcoin de destino (conta → saída) para poder sacar.') : e.message;
     }
   }
 
@@ -351,16 +371,16 @@ function telaSacar() {
       h('div', { class: 'sheet' },
         h('h1', {}, 'Confirmar saque'),
         h('div', { class: 'sum' }, h('span', { class: 'mut' }, 'Destino'), h('b', {}, rs.destino)),
-        h('div', { class: 'sum' }, h('span', { class: 'mut' }, 'Chega ao destino'), h('b', {}, btc(rs.recebido_sats) + ' BTC')),
-        h('div', { class: 'sum' }, h('span', { class: 'mut' }, 'Taxa de rede (' + sat(rs.taxa_satvb) + ' sat/vB)'), h('b', {}, brl(rs.fee_brl))),
+        h('div', { class: 'sum' }, h('span', { class: 'mut' }, 'Chega ao destino'), h('b', {}, btc(rs.recebido_sats) + ' ' + M)),
+        h('div', { class: 'sum' }, h('span', { class: 'mut' }, 'Taxa de rede (' + sat(rs.taxa_satvb) + (BCH ? ' sat/B)' : ' sat/vB)')), h('b', {}, taxaBrl(rs.fee_brl, rs.fee_sats, M))),
         h('div', { class: 'sum', style: 'font-size:16px;font-weight:600' }, h('span', {}, 'Total debitado'), h('b', { style: 'color:var(--acc)' }, brl(rs.debitado_brl))),
-        h('div', { class: 'mut xs' }, 'O envio na rede Bitcoin não pode ser desfeito.'), msg, usar,
+        h('div', { class: 'mut xs' }, 'O envio na rede ' + (BCH ? 'Bitcoin Cash' : 'Bitcoin') + ' não pode ser desfeito.'), msg, usar,
         h('button', { class: 'btn ghost', type: 'button', onclick: fechar }, 'Cancelar')));
     document.body.append(modal);
   }
 
   shell('sacar',
-    h('h1', {}, 'Sacar bitcoin'),
+    h('h1', {}, 'Sacar'), seletorSaque(M),
     h('div', { class: 'col', style: 'gap:6px' },
       h('div', { class: 'row' }, h('label', { for: 'valor', style: 'font-size:14px;font-weight:500;color:var(--tx2);white-space:nowrap' }, 'Valor do saque'), disp),
       h('div', { class: 'amount' }, cur, inp, h('div', { class: 'seg' }, segBrl, segBtc)),
@@ -369,12 +389,12 @@ function telaSacar() {
     feesBox, tipBox,
     h('div', { class: 'row', style: 'padding:0 2px' }, h('span', { class: 'mut', style: 'font-size:14px' }, 'Total debitado (valor + taxa)'), totalEl),
     erro, btn,
-    h('div', { class: 'mut xs', style: 'text-align:center' }, 'O envio na rede Bitcoin não pode ser desfeito.'),
+    h('div', { class: 'mut xs', style: 'text-align:center' }, 'O envio na rede ' + (BCH ? 'Bitcoin Cash' : 'Bitcoin') + ' não pode ser desfeito.'),
     h('h2', { style: 'font-size:16px;margin:10px 0 0' }, 'Saques recentes'), recentes);
   cotarBase();
-  api('saques_lista').then(r => {
+  api('saques_lista', { moeda: M }).then(r => {
     recentes.replaceChildren(...(r.saques.length ? r.saques.map(s => h('a', { href: '#saque/' + s.txid, class: 'card', style: 'text-decoration:none;color:inherit;padding:12px;gap:2px' },
-      h('div', { class: 'row' }, h('span', { class: 'mono' }, btc(s.valor_sats) + ' BTC'), h('span', { class: 'pill ' + (s.confirmacoes > 0 ? 'ok' : 'off') }, s.confirmacoes > 0 ? s.confirmacoes + ' conf.' : 'pendente')),
+      h('div', { class: 'row' }, h('span', { class: 'mono' }, btc(s.valor_sats) + ' ' + M), h('span', { class: 'pill ' + (s.confirmacoes > 0 ? 'ok' : 'off') }, s.confirmacoes > 0 ? s.confirmacoes + ' conf.' : 'pendente')),
       h('div', { class: 'mut xs' }, s.destino + ' · ' + new Date(s.criado_em.replace(' ', 'T') + 'Z').toLocaleString('pt-BR')))) : [h('div', { class: 'mut sm' }, 'Nenhum saque ainda.')]));
   }).catch(() => {});
 }
@@ -456,6 +476,7 @@ function telaSaque(txid) {
       if (confAnterior === 0 && s.confirmacoes >= 1) avisarConfirmacao(txid, '1ª confirmação recebida');
       confAnterior = s.confirmacoes;
       const feito = s.estado === 'concluido';
+      const U = s.moeda || 'BTC';
       const passos = [];
       const passo = (ok, agora, texto, extra) => h('div', { class: 'step' + (ok || agora ? '' : ' todo') },
         h('span', { class: 'dot' + (ok ? ' ok' : agora ? ' now' : '') }, ok ? '✓' : ''), texto, extra ? h('span', { class: 'mut xs mono' }, extra) : null);
@@ -466,14 +487,14 @@ function telaSaque(txid) {
         const prev = ok ? (i === 1 && s.bloco ? 'bloco ' + s.bloco : '') : (agora ? 'previsão ' + mins(i === s.confirmacoes + 1 ? s.eta_proxima_min : (s.eta_alvo_min != null ? s.eta_alvo_min - (s.alvo - i) * 10 : null)) : '');
         passos.push(passo(ok, agora, i + 'ª confirmação', prev));
       }
-      const barra = h('div', { class: 'bar', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': s.alvo, 'aria-valuenow': Math.min(s.confirmacoes, s.alvo), 'aria-label': 'Confirmações na rede Bitcoin' },
+      const barra = h('div', { class: 'bar', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': s.alvo, 'aria-valuenow': Math.min(s.confirmacoes, s.alvo), 'aria-label': 'Confirmações na rede ' + (U === 'BCH' ? 'Bitcoin Cash' : 'Bitcoin') },
         ...Array.from({ length: s.alvo }, (_, i) => h('i', { class: s.confirmacoes > i ? 'on' : '' })));
       const brlVal = s.preco_brl ? ' · ' + brl(s.recebido_sats / 1e8 * s.preco_brl) : '';
       fill(corpo, 
         h('div', { class: 'col', style: 'align-items:center;text-align:center;gap:10px;padding-top:4px' },
           h('div', { style: 'width:64px;height:64px;border-radius:50%;background:var(--okbg);color:var(--ok);display:flex;align-items:center;justify-content:center;font-size:32px' }, feito ? '✓' : '↗'),
           h('h1', {}, feito ? 'Saque concluído' : 'Saque enviado'),
-          h('div', { class: 'mut sm' }, btc(s.recebido_sats) + ' BTC' + brlVal + (s.fee_sats != null ? ' · taxa ' + btc(s.fee_sats) + ' BTC (' + sat(s.taxa_satvb) + ' sat/vB)' : ''))),
+          h('div', { class: 'mut sm' }, btc(s.recebido_sats) + ' ' + U + brlVal + (s.fee_sats != null ? ' · taxa ' + btc(s.fee_sats) + ' ' + U + ' (' + sat(s.taxa_satvb) + (U === 'BCH' ? ' sat/B)' : ' sat/vB)') : ''))),
         s.estado === 'substituida' ? h('div', { class: 'warn' }, 'Esta transação foi substituída ou descartada pela rede. Confira o saldo e o histórico antes de tentar de novo.') : null,
         !s.sync_ok && !feito ? h('div', { class: 'warn' }, 'O acompanhamento está atrasado no servidor. O saque continua válido na rede; o número abaixo pode estar desatualizado.') : null,
         s.estado === 'desconhecida' ? h('div', { class: 'warn' }, 'Não foi possível consultar a transação agora. Tente novamente em instantes.') : null,
@@ -553,7 +574,7 @@ async function telaTrocar() {
     saldos,
     h('a', { class: 'btn', href: '#vender' }, 'Vender BTC/BCH  →  USDC'),
     h('a', { class: 'btn ghost', href: '#comprar', style: 'height:50px;font-size:16px' }, 'Comprar BTC/BCH com USDC'),
-    h('a', { class: 'btn ghost', href: '#sacareth', style: 'height:50px;font-size:16px' }, 'Sacar ETH  →  carteira de saída'),
+    h('a', { class: 'btn ghost', href: '#sacar/eth', style: 'height:50px;font-size:16px' }, 'Sacar ETH  →  carteira de saída'),
     h('h2', { style: 'font-size:16px;margin:10px 0 0' }, 'Minhas trocas'), lista);
   try {
     const s = await api('swap_saldos');
@@ -642,13 +663,13 @@ function telaTroca(cfg) {
       } catch (e) { msg.textContent = e.name === 'NotAllowedError' ? 'Confirmação cancelada ou expirada.' : e.message; usar.textContent = 'Usar a digital'; usar.disabled = false; }
     });
     const modal = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Confirmar troca' },
-      h('div', { class: 'sheet' }, h('h1', {}, 'Confirmar troca'), ...cfg.resumo(d.cot, form.moeda()),
-        h('div', { class: 'mut xs' }, 'Se o preço piorar além do mínimo garantido, a THORChain não troca e devolve o valor para a sua conta (menos as taxas de rede). O envio não pode ser desfeito.'),
+      h('div', { class: 'sheet' }, h('h1', {}, cfg.modalTitulo || 'Confirmar troca'), ...cfg.resumo(d.cot, form.moeda()),
+        h('div', { class: 'mut xs' }, cfg.modalNota || 'Se o preço piorar além do mínimo garantido, a THORChain não troca e devolve o valor para a sua conta (menos as taxas de rede). O envio não pode ser desfeito.'),
         msg, usar, h('button', { class: 'btn ghost', type: 'button', onclick: fechar }, 'Cancelar')));
     document.body.append(modal);
   }
-  shell('trocar', h('a', { href: '#trocar', class: 'mut sm', style: 'text-decoration:none' }, '‹ Trocar'), h('h1', {}, cfg.titulo), ...form.campos, res, ss, erro, btn,
-    h('div', { class: 'mut xs', style: 'text-align:center' }, 'Troca feita pela THORChain, sem cadastro e sem intermediário.'));
+  shell(cfg.aba || 'trocar', ...(cfg.topo || [h('a', { href: '#trocar', class: 'mut sm', style: 'text-decoration:none' }, '‹ Trocar'), h('h1', {}, cfg.titulo)]), ...form.campos, res, ss, erro, btn,
+    h('div', { class: 'mut xs', style: 'text-align:center' }, cfg.rodape || 'Troca feita pela THORChain, sem cadastro e sem intermediário.'), ...(cfg.depois || []));
 }
 // Resumo em moeda corrente (R$ ou US$, a mesma que o usuario digitou); a cripto aparece pequena, como detalhe
 function fiat(vBrl, moeda, usdBrl) { return moeda === 'USD' ? 'US$ ' + usd(vBrl / usdBrl) : brl(vBrl); }
@@ -732,7 +753,11 @@ function telaComprar() {
 
 /* Sacar ETH: ETH do perfil -> carteira de saida ETH cadastrada no site (transferencia comum). */
 function telaSacarEth() {
-  telaTroca({ lado: 'sacar_eth', titulo: 'Sacar ETH',
+  const recentes = h('div', { class: 'col' });
+  telaTroca({ lado: 'sacar_eth', titulo: 'Sacar ETH', aba: 'sacar', topo: [h('h1', {}, 'Sacar'), seletorSaque('ETH')],
+    rodape: 'Envio direto na rede Ethereum. Não pode ser desfeito.', modalTitulo: 'Confirmar saque',
+    modalNota: 'O ETH sai do seu perfil direto para a carteira de saída ETH. O envio na rede Ethereum não pode ser desfeito.',
+    depois: [h('h2', { style: 'font-size:16px;margin:10px 0 0' }, 'Saques recentes'), recentes],
     montar(mudou) {
       const S = { tipo: 'brl' };
       const inp = h('input', { type: 'text', inputmode: 'decimal', placeholder: '0,00', autocomplete: 'off', 'aria-label': 'Valor a sacar' });
@@ -751,6 +776,11 @@ function telaSacarEth() {
       linhaF('Taxa de rede (≈)', fiat(c.custo_brl, m, c.usd_brl), 'paga com o ETH do perfil'),
       linha('Destino', 'carteira de saída ETH (' + String(c.destino).slice(0, 8) + '…' + String(c.destino).slice(-6) + ')'),
       h('div', { class: 'mut xs' }, 'Confira que o banco aceita ETH na rede Ethereum. Saques liberados 24 h depois de cadastrar ou trocar a carteira.')] });
+  api('saques_lista', { moeda: 'ETH' }).then(r => {
+    recentes.replaceChildren(...(r.saques.length ? r.saques.map(s => h('a', { href: '#troca/' + s.id, class: 'card', style: 'text-decoration:none;color:inherit;padding:12px;gap:2px' },
+      h('div', { class: 'row' }, h('span', { class: 'mono' }, qtdAtivo(s.valor, 'ETH')), situacaoPill(s)),
+      h('div', { class: 'mut xs' }, s.destino + ' · ' + new Date(String(s.criado_em).replace(' ', 'T') + 'Z').toLocaleString('pt-BR')))) : [h('div', { class: 'mut sm' }, 'Nenhum saque ainda.')]));
+  }).catch(() => {});
 }
 
 function telaTrocaStatus(id) {
@@ -1096,6 +1126,7 @@ function render() {
   if (!SID) { telaLogin(); return; }
   const hsh = (location.hash || '#inicio').slice(1);
   if (hsh !== 'vender') SUG = null;           // a sugestao so vale enquanto voce esta na tela de venda que ela abriu
+  if (hsh === 'sacar' || hsh.startsWith('sacar/')) { const m = (hsh.slice(6) || moedaSaqueLembrada()).toUpperCase(); if (m === 'ETH') telaSacarEth(); else telaSacar(m); return; }
   if (hsh.startsWith('saque/')) { telaSaque(hsh.slice(6)); return; }
   if (hsh.startsWith('troca/')) { telaTrocaStatus(hsh.slice(6)); return; }
   if (hsh.startsWith('pagamento/')) { telaPagamento(hsh.slice(10)); return; }

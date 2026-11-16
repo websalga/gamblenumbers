@@ -1,7 +1,7 @@
 <?php
 /* ============================================================
  * public/app/api.php — API do app mobile (PWA). Arquivo NOVO.
- * Não altera os endpoints existentes do site. Só BTC na v1.
+ * Não altera os endpoints existentes do site. Saque: BTC e BCH (16/11/2026); ETH pelo fluxo sacar_eth.
  *
  * POST JSON { action, session_id, ... }
  *   resumo, cotacoes, robos, robo_alternar,
@@ -27,7 +27,7 @@ $sid    = trim((string)($body['session_id'] ?? ''));
 
 function usuario(string $sid): array {
     if (strlen($sid) !== 64 || !ctype_xdigit($sid)) out(['ok' => false, 'error' => 'sessão inválida'], 400);
-    $st = db()->prepare('SELECT session_id, btc_address, moeda_saida, endereco_saida, senha_hash FROM dbo.GN_Usuarios WHERE session_id=? AND ativo=1');
+    $st = db()->prepare('SELECT session_id, btc_address, bch_address, moeda_saida, endereco_saida, endereco_saida_bch, senha_hash FROM dbo.GN_Usuarios WHERE session_id=? AND ativo=1');
     $st->execute([$sid]);
     $u = $st->fetch();
     if (!$u) out(['ok' => false, 'error' => 'sessão não encontrada'], 404);
@@ -48,6 +48,55 @@ function destino_btc(array $u): string {
     return $d;
 }
 
+/* 16/11/2026: saque em BCH no app. Moeda do pedido: BTC (padrao) ou BCH. O ETH usa o fluxo 'sacar_eth' das trocas (assinador). */
+function moeda_saque(array $b): string { return strtoupper(trim((string)($b['moeda'] ?? 'BTC'))) === 'BCH' ? 'BCH' : 'BTC'; }
+function destino_bch(array $u): string {
+    if (empty($u['bch_address'])) out(['ok' => false, 'error' => 'Sua conta não tem endereço BCH.'], 422);
+    $d = seg_endereco_saida($u, 'BCH');
+    if ($d === '') out(['ok' => false, 'codigo' => 'sem_destino', 'error' => 'Configure no site o endereço Bitcoin Cash de saída (⚙ Configuração).'], 422);
+    $ok = pagar_bch_ok($d);
+    if ($ok === null) out(['ok' => false, 'error' => 'Endereço de destino BCH inválido.'], 422);
+    return $ok;   // sempre 'bitcoincash:' + minusculas
+}
+/* Monta o saque BCH SEM transmitir: so UTXOs do endereco do perfil; saidas = destino + troco para o proprio endereco.
+ * $valorSats null = tudo (a taxa sai do valor). Confere entradas, saidas e testmempoolaccept. Mesmo formato de montar_saque(). */
+function montar_saque_bch(string $origem, string $destino, ?int $valorSats, float $satB): array {
+    $norm = fn(string $a) => strtolower(bch_sem_prefixo(trim($a)));
+    if ($norm($destino) === $norm($origem)) throw new RuntimeException('O destino é o próprio endereço BCH da sua conta.');
+    $utxos = bch_rpc('listunspent', [1, 9999999, [$origem]]);
+    if (!$utxos) throw new RuntimeException('Sem saldo confirmado em BCH para sacar.');
+    $ins = []; $tot = 0; $meus = [];
+    foreach ($utxos as $x) { $tot += sats($x['amount']); $ins[] = ['txid' => $x['txid'], 'vout' => $x['vout']]; $meus[$x['txid'] . ':' . $x['vout']] = true; }
+    $ehTotal = ($valorSats === null) || $valorSats >= $tot;
+    $alvo = $ehTotal ? $tot : $valorSats;
+    if ($alvo < 546) throw new RuntimeException('Valor abaixo do mínimo aceito pela rede.');
+    $destTx = 'bitcoincash:' . $norm($destino);
+    $raw = bch_rpc('createrawtransaction', [$ins, [$destTx => btc_str($alvo)]]);
+    $opt = ['changeAddress' => $origem, 'feeRate' => sprintf('%.8f', $satB * 1000 / 1e8)];
+    if ($ehTotal) $opt['subtractFeeFromOutputs'] = [0]; else $opt['changePosition'] = 1;
+    try { $f = bch_rpc('fundrawtransaction', [$raw, $opt]); }
+    catch (Throwable $e) { if (stripos($e->getMessage(), 'insufficient') !== false) throw new RuntimeException('Saldo de BCH insuficiente para o valor mais a taxa de rede.'); throw $e; }
+    $sg = bch_rpc('signrawtransactionwithwallet', [$f['hex']]);
+    if (empty($sg['complete'])) throw new RuntimeException('Falha ao assinar a transação.');
+    $d = bch_rpc('decoderawtransaction', [$sg['hex']]);
+    foreach ($d['vin'] as $v) if (empty($meus[($v['txid'] ?? '') . ':' . ($v['vout'] ?? -1)])) throw new RuntimeException('Conferência da transação falhou (entrada de outro endereço). Nada foi enviado.');
+    $addr = fn(array $o) => (string)($o['scriptPubKey']['address'] ?? ($o['scriptPubKey']['addresses'][0] ?? ''));
+    $recebido = 0; $nDest = 0; $okResto = true;
+    foreach ($d['vout'] as $o) {
+        $a = $norm($addr($o));
+        if ($a === $norm($destTx)) { $nDest++; $recebido += sats($o['value']); continue; }
+        if ($a !== $norm($origem)) $okResto = false;
+    }
+    if ($nDest !== 1 || !$okResto || $recebido <= 0 || (!$ehTotal && $recebido !== $alvo)) throw new RuntimeException('Conferência da transação falhou (saídas). Nada foi enviado.');
+    $fee = sats($f['fee']);
+    if ($recebido + $fee > $tot) throw new RuntimeException('Saldo insuficiente para o valor e a taxa.');
+    $tm = bch_rpc('testmempoolaccept', [[$sg['hex']]]);
+    if (!is_array($tm)) throw new RuntimeException('O nó não permitiu a conferência da transação. Nada foi enviado.');
+    if (empty($tm[0]['allowed'])) throw new RuntimeException('A rede recusaria a transação (' . ($tm[0]['reject-reason'] ?? '?') . '). Nada foi enviado.');
+    return ['hex' => $sg['hex'], 'txid' => $d['txid'], 'fee_sats' => $fee, 'vsize' => (float)($d['size'] ?? 0),
+        'recebido_sats' => $recebido, 'debitado_sats' => $recebido + $fee, 'total' => $ehTotal, 'saldo_sats' => $tot, 'fee_rate' => $satB];
+}
+
 /* Mensagem que pode ir para o usuário: detalhes de SQL/RPC ficam só no app.log. */
 function msg_publica(Throwable $e): string {
     $m = $e->getMessage();
@@ -61,9 +110,9 @@ function msg_publica(Throwable $e): string {
  * administrador e espera de 24 h depois de trocar o endereco de saida, de ativar o 2FA (quem ativou) ou
  * de cadastrar uma digital nova. No app a digital faz o papel do codigo do 2FA.
  */
-function checar_saque(string $sid): void {
-    // S04: com o no BTC fora do ar, dessincronizado ou sem carteira, nenhum saque e' aceito
-    if (!seg_no_operacional('BTC')) out(['ok' => false, 'codigo' => 'servico_indisponivel', 'error' => seg_resposta_indisponivel()['error']], 503);
+function checar_saque(string $sid, string $moeda = 'BTC'): void {
+    // S04: com o no da moeda fora do ar, dessincronizado ou sem carteira, nenhum saque e' aceito
+    if (!seg_no_operacional($moeda)) out(['ok' => false, 'codigo' => 'servico_indisponivel', 'error' => seg_resposta_indisponivel()['error']], 503);
     $seg = seg_linha(db(), $sid);
     if ($seg && $seg['bloqueado_admin']) out(['ok' => false, 'codigo' => 'bloqueado_admin', 'error' => 'Saques desta conta estão bloqueados. Fale com o suporte.'], 423);
     if ($lib = seg_saque_liberado_em($seg, seg_ultima_passkey_em(db(), $sid))) out(['ok' => false, 'codigo' => 'espera_2fa', 'saque_liberado_em' => gmdate('c', $lib),
@@ -357,6 +406,17 @@ try {
     /* ---------- saque: cotação das três velocidades + faixa ---------- */
     case 'saque_cotar': {
         $u = usuario($sid);
+        if (moeda_saque($body) === 'BCH') {
+            // BCH: a rede nao tem fila de taxas; um nivel so (PAGAR_BCH_SATB sat/byte), confirma no proximo bloco (~10 min)
+            $destino = destino_bch($u);
+            $preco = preco_bch_brl();
+            $t = montar_saque_bch((string)$u['bch_address'], $destino, valor_em_sats($body, $preco), PAGAR_BCH_SATB);
+            $n = ['id' => 'normal', 'taxa_satvb' => PAGAR_BCH_SATB, 'fee_sats' => $t['fee_sats'], 'fee_brl' => round($t['fee_sats'] / 1e8 * $preco, 2),
+                'recebido_sats' => $t['recebido_sats'], 'debitado_sats' => $t['debitado_sats'], 'debitado_brl' => round($t['debitado_sats'] / 1e8 * $preco, 2),
+                'eta_min' => 10, 'blocos' => 1, 'medido' => null];
+            out(['ok' => true, 'moeda' => 'BCH', 'preco_brl' => $preco, 'saldo_sats' => $t['saldo_sats'], 'destino' => mascara(bch_sem_prefixo($destino)),
+                'vsize' => $t['vsize'], 'faixa' => null, 'tudo_igual' => true, 'niveis' => [$n], 'dica' => null]);
+        }
         $destino = destino_btc($u);
         $preco = preco_brl();
         $niveis = niveis_taxa();
@@ -385,24 +445,25 @@ try {
     /* ---------- saque: cria o desafio que a digital vai assinar ---------- */
     case 'saque_desafio': {
         $u = usuario($sid);
-        checar_saque($sid);
-        $destino = destino_btc($u);
+        $moeda = moeda_saque($body);
+        checar_saque($sid, $moeda);
+        $destino = $moeda === 'BCH' ? destino_bch($u) : destino_btc($u);
         $pk = db()->prepare('SELECT credential_id FROM dbo.GN_AppPasskeys WHERE session_id=? AND revogado_em IS NULL');
         $pk->execute([$sid]);
         $creds = $pk->fetchAll(PDO::FETCH_COLUMN);
         if (!$creds) out(['ok' => false, 'codigo' => 'sem_passkey', 'error' => 'Cadastre a digital deste aparelho antes de sacar.'], 412);
-        $preco = preco_brl();
-        $niveis = niveis_taxa();
-        [$nivel, $rate] = taxa_escolhida($body, $niveis);
+        $preco = $moeda === 'BCH' ? preco_bch_brl() : preco_brl();
+        if ($moeda === 'BCH') { $nivel = 'normal'; $rate = PAGAR_BCH_SATB; }
+        else { $niveis = niveis_taxa(); [$nivel, $rate] = taxa_escolhida($body, $niveis); }
         $valorSats = valor_em_sats($body, $preco);
-        $t = montar_saque($u['btc_address'], $destino, $valorSats, $rate);
+        $t = $moeda === 'BCH' ? montar_saque_bch((string)$u['bch_address'], $destino, $valorSats, $rate) : montar_saque($u['btc_address'], $destino, $valorSats, $rate);
         if ($t['fee_sats'] * 2 >= $t['recebido_sats']) out(['ok' => false, 'error' => 'A taxa seria maior que metade do valor enviado. Aumente o valor.'], 422);
-        $payload = ['destino' => $destino, 'valor_sats' => $valorSats, 'total' => $t['total'], 'rate' => $rate, 'nivel' => $nivel,
+        $payload = ['moeda' => $moeda, 'destino' => $destino, 'valor_sats' => $valorSats, 'total' => $t['total'], 'rate' => $rate, 'nivel' => $nivel,
             'recebido_sats' => $t['recebido_sats'], 'fee_sats' => $t['fee_sats'], 'vsize' => $t['vsize'], 'preco_brl' => $preco];
         $ch = novo_desafio($sid, 'saque', $payload);
         out(['ok' => true, 'challenge' => $ch, 'allowCredentials' => array_map(fn($c) => ['type' => 'public-key', 'id' => $c], $creds),
             'rpId' => APP_RP_ID, 'expira_s' => APP_DESAFIO_TTL,
-            'resumo' => ['destino' => mascara($destino), 'recebido_sats' => $t['recebido_sats'], 'fee_sats' => $t['fee_sats'], 'taxa_satvb' => $rate,
+            'resumo' => ['moeda' => $moeda, 'destino' => mascara(bch_sem_prefixo($destino)), 'recebido_sats' => $t['recebido_sats'], 'fee_sats' => $t['fee_sats'], 'taxa_satvb' => $rate,
                 'debitado_sats' => $t['debitado_sats'], 'debitado_brl' => round($t['debitado_sats'] / 1e8 * $preco, 2), 'fee_brl' => round($t['fee_sats'] / 1e8 * $preco, 2)]]);
     }
 
@@ -413,8 +474,9 @@ try {
         $a  = is_array($body['assertion'] ?? null) ? $body['assertion'] : [];
         $payload = consumir_desafio($ch, $sid, 'saque');
         if ($payload === null) out(['ok' => false, 'error' => 'Confirmação expirada. Refaça o saque.'], 400);
+        $moeda = ($payload['moeda'] ?? 'BTC') === 'BCH' ? 'BCH' : 'BTC';
         // o bloqueio ou a espera podem ter comecado depois do desafio: confere de novo antes de assinar
-        checar_saque($sid);
+        checar_saque($sid, $moeda);
 
         $st = db()->prepare('SELECT credential_id, public_key_pem, sign_count FROM dbo.GN_AppPasskeys WHERE session_id=? AND credential_id=? AND revogado_em IS NULL');
         $st->execute([$sid, (string)($a['id'] ?? '')]);
@@ -423,30 +485,32 @@ try {
         try {
             $novoCnt = webauthn_verificar($a, $ch, $pk['public_key_pem'], (int)$pk['sign_count']);
         } catch (Throwable $e) {
-            seg_log(db(), 'saque_app', 'recusado', ['origem' => 'app', 'moeda' => 'BTC', 'resultado' => 'recusado', 'motivo' => 'digital: ' . $e->getMessage()], $sid);
+            seg_log(db(), 'saque_app', 'recusado', ['origem' => 'app', 'moeda' => $moeda, 'resultado' => 'recusado', 'motivo' => 'digital: ' . $e->getMessage()], $sid);
             out(['ok' => false, 'error' => $e->getMessage()], 403);
         }
         db()->prepare('UPDATE dbo.GN_AppPasskeys SET sign_count=?, ultimo_uso=SYSUTCDATETIME() WHERE credential_id=?')->execute([$novoCnt, $pk['credential_id']]);
 
         // O destino salvo na conta não pode ter mudado entre o desafio e a confirmação.
-        if (trim((string)$u['endereco_saida']) !== $payload['destino']) out(['ok' => false, 'error' => 'O endereço de destino mudou. Refaça o saque.'], 409);
+        $salvo = $moeda === 'BCH' ? 'bitcoincash:' . strtolower(bch_sem_prefixo(seg_endereco_saida($u, 'BCH'))) : trim((string)$u['endereco_saida']);
+        if ($salvo !== $payload['destino']) out(['ok' => false, 'error' => 'O endereço de destino mudou. Refaça o saque.'], 409);
 
-        $t = montar_saque($u['btc_address'], $payload['destino'], $payload['valor_sats'], (float)$payload['rate']);
+        $t = $moeda === 'BCH' ? montar_saque_bch((string)$u['bch_address'], $payload['destino'], $payload['valor_sats'], (float)$payload['rate'])
+                              : montar_saque($u['btc_address'], $payload['destino'], $payload['valor_sats'], (float)$payload['rate']);
         if (abs($t['fee_sats'] - $payload['fee_sats']) > max(50, (int)($payload['fee_sats'] * 0.1)) || ($t['recebido_sats'] !== $payload['recebido_sats'] && !$t['total'])) {
             out(['ok' => false, 'error' => 'As condições mudaram (saldo ou taxa). Refaça o saque.'], 409);
         }
         // S05 + S04: registrar no SQL antes de transmitir; se nao gravar, nada e' enviado (nunca cai para arquivo)
-        $LA = fn(string $etapa, array $c) => seg_log(db(), 'saque_app', $etapa, $c + ['origem' => 'app', 'moeda' => 'BTC', 'destino' => $payload['destino']], $sid);
+        $LA = fn(string $etapa, array $c) => seg_log(db(), 'saque_app', $etapa, $c + ['origem' => 'app', 'moeda' => $moeda, 'destino' => $payload['destino']], $sid);
         if (!$LA('aprovado', ['valor' => btc_str($t['recebido_sats']), 'taxa' => $payload['rate'], 'resultado' => 'em_andamento'])) {
             out(['ok' => false, 'codigo' => 'servico_indisponivel', 'error' => seg_resposta_indisponivel()['error']], 503);
         }
-        $txid = btc_rpc('sendrawtransaction', [$t['hex']]);
+        $txid = $moeda === 'BCH' ? bch_rpc('sendrawtransaction', [$t['hex']]) : btc_rpc('sendrawtransaction', [$t['hex']]);
         $LA('enviado', ['valor' => btc_str($t['recebido_sats']), 'taxa' => $payload['rate'], 'txid' => $txid, 'resultado' => 'ok']);
 
         // A partir daqui o dinheiro saiu: falhas de registro não podem virar "erro de saque".
         try {
             db()->prepare('INSERT INTO dbo.GN_Saques (txid, session_id, moeda, valor, destino, foi_total, confirmado) VALUES (?,?,?,?,?,?,0)')
-                ->execute([$txid, $sid, 'BTC', btc_str($t['recebido_sats']), $payload['destino'], $t['total'] ? 1 : 0]);
+                ->execute([$txid, $sid, $moeda, btc_str($t['recebido_sats']), $payload['destino'], $t['total'] ? 1 : 0]);
         } catch (Throwable $e) { $LA('erro_pos_envio', ['txid' => $txid, 'resultado' => 'erro_pos_envio', 'motivo' => 'GN_Saques: ' . $e->getMessage()]); }
         try {
             db()->prepare('INSERT INTO dbo.GN_AppSaqueMeta (txid, session_id, fee_rate_satvb, fee_sats, vsize, nivel, credential_id, valor_brl, preco_brl) VALUES (?,?,?,?,?,?,?,?,?)')
@@ -454,12 +518,17 @@ try {
                     round($t['recebido_sats'] / 1e8 * $payload['preco_brl'], 2), $payload['preco_brl']]);
         } catch (Throwable $e) { $LA('erro_pos_envio', ['txid' => $txid, 'resultado' => 'erro_pos_envio', 'motivo' => 'AppSaqueMeta: ' . $e->getMessage()]); }
         try {
-            $novo = saldo_sats($u['btc_address'], 1);
-            db()->prepare('UPDATE dbo.GN_Usuarios SET btc_saldo_visto=?, ultimo_acesso=GETUTCDATE() WHERE session_id=?')->execute([btc_str($novo), $sid]);
+            if ($moeda === 'BCH') {
+                $novo = bch_saldo_sats((string)$u['bch_address'], 1);
+                db()->prepare('UPDATE dbo.GN_Usuarios SET bch_saldo_visto=?, ultimo_acesso=GETUTCDATE() WHERE session_id=?')->execute([btc_str($novo), $sid]);
+            } else {
+                $novo = saldo_sats($u['btc_address'], 1);
+                db()->prepare('UPDATE dbo.GN_Usuarios SET btc_saldo_visto=?, ultimo_acesso=GETUTCDATE() WHERE session_id=?')->execute([btc_str($novo), $sid]);
+            }
         } catch (Throwable $e) { $LA('erro_pos_envio', ['txid' => $txid, 'resultado' => 'erro_pos_envio', 'motivo' => 'saldo: ' . $e->getMessage()]); }
 
-        out(['ok' => true, 'txid' => $txid, 'recebido_sats' => $t['recebido_sats'], 'fee_sats' => $t['fee_sats'], 'taxa_satvb' => $payload['rate'],
-            'destino' => mascara($payload['destino']), 'preco_brl' => $payload['preco_brl']]);
+        out(['ok' => true, 'moeda' => $moeda, 'txid' => $txid, 'recebido_sats' => $t['recebido_sats'], 'fee_sats' => $t['fee_sats'], 'taxa_satvb' => $payload['rate'],
+            'destino' => mascara(bch_sem_prefixo($payload['destino'])), 'preco_brl' => $payload['preco_brl']]);
     }
 
     /* ---------- acompanhamento: lê SOMENTE o SQL (atualizado pelo serviço em lxbtc01 a cada 5 min) ---------- */
@@ -467,7 +536,7 @@ try {
         $u = usuario($sid);
         $txid = strtolower(trim((string)($body['txid'] ?? '')));
         if (!preg_match('/^[0-9a-f]{64}$/', $txid)) out(['ok' => false, 'error' => 'TXID inválido'], 400);
-        $st = db()->prepare('SELECT s.txid, s.destino, s.valor, s.confirmacoes AS conf_antiga, m.fee_rate_satvb, m.fee_sats, m.preco_brl,
+        $st = db()->prepare('SELECT s.txid, s.moeda, s.destino, s.valor, s.confirmacoes AS conf_antiga, m.fee_rate_satvb, m.fee_sats, m.preco_brl,
                 a.confirmacoes, a.bloco, a.estado, a.visto_no_destino, a.recebido_sats, a.atualizado_em
             FROM dbo.GN_Saques s
             LEFT JOIN dbo.GN_AppSaqueMeta m ON m.txid=s.txid
@@ -476,6 +545,25 @@ try {
         $st->execute([$txid, $sid]);
         $s = $st->fetch();
         if (!$s) out(['ok' => false, 'error' => 'Saque não encontrado nesta conta.'], 404);
+
+        if (trim((string)$s['moeda']) === 'BCH') {
+            // BCH: pergunta na hora a carteira do no BCH (o gn-saque-sync do lxbtc01 so acompanha BTC)
+            $conf = (int)($s['conf_antiga'] ?? 0); $bloco = null; $okRpc = true;
+            try {
+                $tx = bch_rpc('gettransaction', [$txid]);
+                $conf = (int)($tx['confirmations'] ?? 0);
+                if (!empty($tx['blockhash'])) { try { $bloco = (int)(bch_rpc('getblockheader', [$tx['blockhash']])['height'] ?? 0) ?: null; } catch (Throwable $e) {} }
+            } catch (Throwable $e) { $okRpc = false; }
+            $estado = $okRpc && $conf < 0 ? 'substituida' : (!$okRpc && $conf < 1 ? 'desconhecida' : ($conf >= APP_CONF_ALVO ? 'concluido' : 'transmitido'));
+            out(['ok' => true, 'moeda' => 'BCH', 'txid' => $txid, 'estado' => $estado, 'confirmacoes' => max(0, $conf), 'alvo' => APP_CONF_ALVO, 'bloco' => $bloco,
+                'visto_no_destino' => $okRpc && $conf >= 0, 'recebido_sats' => sats($s['valor']),
+                'fee_sats' => $s['fee_sats'] !== null ? (int)$s['fee_sats'] : null,
+                'taxa_satvb' => $s['fee_rate_satvb'] !== null ? (float)$s['fee_rate_satvb'] : null,
+                'preco_brl' => $s['preco_brl'] !== null ? (float)$s['preco_brl'] : null,
+                'destino' => mascara(bch_sem_prefixo((string)$s['destino'])), 'eta_proxima_min' => $conf < 1 ? 10 : null,
+                'eta_alvo_min' => $conf < APP_CONF_ALVO ? (APP_CONF_ALVO - max(0, $conf)) * 10 : null,
+                'atualizado_ha_seg' => 0, 'sync_ok' => $okRpc, 'explorer' => 'https://blockchair.com/bitcoin-cash/transaction/' . $txid]);
+        }
 
         $temStatus = $s['estado'] !== null;
         $conf = $temStatus ? (int)$s['confirmacoes'] : (int)($s['conf_antiga'] ?? 0);
@@ -506,7 +594,7 @@ try {
             'fee_sats' => $s['fee_sats'] !== null ? (int)$s['fee_sats'] : null,
             'taxa_satvb' => $s['fee_rate_satvb'] !== null ? (float)$s['fee_rate_satvb'] : null,
             'preco_brl' => $s['preco_brl'] !== null ? (float)$s['preco_brl'] : null,
-            'destino' => mascara($s['destino']), 'eta_proxima_min' => $eta1, 'eta_alvo_min' => $etaAlvo,
+            'destino' => mascara(bch_sem_prefixo((string)$s['destino'])), 'eta_proxima_min' => $eta1, 'eta_alvo_min' => $etaAlvo,
             'atualizado_ha_seg' => $temStatus ? max(0, (int)(time() - strtotime($s['atualizado_em'] . ' UTC'))) : null,
             'sync_ok' => $seg !== null && $seg < 900,
             'explorer' => 'https://mempool.space/tx/' . $txid]);
@@ -514,14 +602,28 @@ try {
 
     case 'saques_lista': {
         usuario($sid);
+        $moeda = strtoupper(trim((string)($body['moeda'] ?? 'BTC')));
+        if ($moeda === 'ETH') {
+            // ETH: saques diretos para a carteira de saida ETH (feitos pelo assinador; ficam em GN_SwapJobs)
+            $st = db()->prepare("SELECT TOP 20 id, direcao, from_amount, expected_out, min_out, status, tx_deposit, tx_saida, erro, criado_em, atualizado_em, repasse_saida, tx_repasse, dest_address
+                FROM dbo.GN_SwapJobs WHERE session_id=? AND direcao='ETH>SAIDA' ORDER BY id DESC");
+            $st->execute([$sid]);
+            out(['ok' => true, 'moeda' => 'ETH', 'saques' => array_map(fn($r) => swap_publico($r) + ['destino' => mascara((string)$r['dest_address'])], $st->fetchAll())]);
+        }
+        if ($moeda !== 'BCH') $moeda = 'BTC';
         $st = db()->prepare("SELECT TOP 20 s.txid, s.valor, s.destino, s.criado_em, COALESCE(a.confirmacoes, s.confirmacoes, 0) AS conf, a.estado, a.bloco,
                    (SELECT altura_tip FROM dbo.GN_AppSyncEstado WHERE nome='saque_status') AS tip
             FROM dbo.GN_Saques s LEFT JOIN dbo.GN_AppSaqueStatus a ON a.txid=s.txid
-            WHERE s.session_id=? AND s.moeda='BTC' ORDER BY s.criado_em DESC");
-        $st->execute([$sid]);
+            WHERE s.session_id=? AND s.moeda=? ORDER BY s.criado_em DESC");
+        $st->execute([$sid, $moeda]);
         $o = [];
-        foreach ($st->fetchAll() as $r) $o[] = ['txid' => $r['txid'], 'valor_sats' => sats($r['valor']), 'destino' => mascara($r['destino']), 'criado_em' => $r['criado_em'], 'confirmacoes' => ($r['bloco'] && $r['tip'] && (int)$r['tip'] >= (int)$r['bloco'] && $r['estado'] !== 'substituida') ? max((int)$r['conf'], (int)$r['tip'] - (int)$r['bloco'] + 1) : (int)$r['conf'], 'estado' => $r['estado']];
-        out(['ok' => true, 'saques' => $o]);
+        foreach ($st->fetchAll() as $r) $o[] = ['txid' => $r['txid'], 'valor_sats' => sats($r['valor']), 'destino' => mascara(bch_sem_prefixo((string)$r['destino'])), 'criado_em' => $r['criado_em'], 'confirmacoes' => ($r['bloco'] && $r['tip'] && (int)$r['tip'] >= (int)$r['bloco'] && $r['estado'] !== 'substituida') ? max((int)$r['conf'], (int)$r['tip'] - (int)$r['bloco'] + 1) : (int)$r['conf'], 'estado' => $r['estado']];
+        if ($moeda === 'BCH') {
+            // BCH: contagem atual direto do no (o reconciliador so marca a 1a confirmacao)
+            foreach ($o as &$x) { if ($x['estado'] === null && $x['confirmacoes'] < APP_CONF_ALVO) { try { $x['confirmacoes'] = max(0, (int)(bch_rpc('gettransaction', [$x['txid']])['confirmations'] ?? 0)); } catch (Throwable $e) {} } }
+            unset($x);
+        }
+        out(['ok' => true, 'moeda' => $moeda, 'saques' => $o]);
     }
 
     /* ================= TROCAS (THORChain): vender BTC -> USDC/USDT e comprar BTC/BCH com USDC/USDT ================= */
