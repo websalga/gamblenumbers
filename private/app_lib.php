@@ -35,7 +35,86 @@ function db(): PDO {
     return $pdo;
 }
 
+/* i18n do app (3.7, 16/11/2026): toda resposta de erro ganha erro_chave (chave de Site_Textos) e, quando a
+ * mensagem tem valores, erro_vars. O app traduz pela chave; se a chave faltar, mostra o texto em portugues de sempre. */
+function app_erro_i18n(string $msg): ?array {
+    static $fixos = [
+        'sessão inválida' => 'app_e_sessao_invalida',
+        'sessão não encontrada' => 'app_e_sessao_nao_encontrada',
+        'Configure no site o endereço Bitcoin de destino.' => 'app_e_sem_destino_btc',
+        'Endereço de destino inválido.' => 'app_e_destino_invalido',
+        'Sua conta não tem endereço BCH.' => 'app_e_sem_end_bch',
+        'Configure no site o endereço Bitcoin Cash de saída (⚙ Configuração).' => 'app_e_sem_destino_bch',
+        'Endereço de destino BCH inválido.' => 'app_e_destino_bch_invalido',
+        'Saques desta conta estão bloqueados. Fale com o suporte.' => 'app_e_bloqueado',
+        'Informe um valor maior que zero.' => 'app_e_valor_zero',
+        'Escolha BCH para converter em BTC.' => 'app_e_escolha_bch',
+        'Cadastre antes a sua carteira de saída BTC (no site, em ⚙ Configuração).' => 'app_e_sem_saida_btc',
+        'Cadastre antes a sua carteira de saída ETH (no site, em ⚙ Configuração).' => 'app_e_sem_saida_eth',
+        'Saldo insuficiente (considere ~1.000 sats de taxa de rede).' => 'app_e_saldo_insuf_taxa',
+        'Para mandar ETH ao banco, use "Sacar ETH".' => 'app_e_use_sacar_eth',
+        'Tipo de troca inválido.' => 'app_e_tipo_troca',
+        'robô inválido' => 'app_e_robo_invalido',
+        'Muitas tentativas. Aguarde alguns minutos.' => 'app_e_muitas_tentativas',
+        'Senha incorreta.' => 'app_e_senha_incorreta',
+        'Desafio expirado. Tente novamente.' => 'app_e_desafio_expirado',
+        'Cadastre a digital deste aparelho antes de sacar.' => 'app_e_digital_sacar',
+        'A taxa seria maior que metade do valor enviado. Aumente o valor.' => 'app_e_taxa_metade',
+        'Confirmação expirada. Refaça o saque.' => 'app_e_conf_exp_saque',
+        'Digital não cadastrada para esta conta.' => 'app_e_digital_nao_cad',
+        'O endereço de destino mudou. Refaça o saque.' => 'app_e_destino_mudou',
+        'As condições mudaram (saldo ou taxa). Refaça o saque.' => 'app_e_condicoes_mudaram',
+        'TXID inválido' => 'app_e_txid_invalido',
+        'Saque não encontrado nesta conta.' => 'app_e_saque_nao_encontrado',
+        'Cadastre a digital deste aparelho antes de trocar.' => 'app_e_digital_trocar',
+        'Confirmação expirada. Refaça a troca.' => 'app_e_conf_exp_troca',
+        'A cotação venceu. Refaça a troca.' => 'app_e_cot_venceu_troca',
+        'A carteira de saída ETH mudou desde a cotação. Refaça a troca. Nada foi enviado.' => 'app_e_saida_eth_mudou',
+        'A carteira de saída ETH mudou desde a cotação. Refaça. Nada foi enviado.' => 'app_e_saida_eth_mudou2',
+        'Carteira de saída BTC não cadastrada. Nada foi enviado.' => 'app_e_saida_btc_nao_cad',
+        'O destino mudou desde a cotação. Refaça a troca. Nada foi enviado.' => 'app_e_destino_mudou_troca',
+        'O cofre da THORChain mudou. Refaça a troca.' => 'app_e_cofre_troca',
+        'A rede não aceitou o envio. Nada saiu da sua conta.' => 'app_e_rede_recusou',
+        'Troca não encontrada nesta conta.' => 'app_e_troca_nao_encontrada',
+        'ação desconhecida' => 'app_e_acao_desconhecida',
+        'Escolha de qual moeda o valor vai sair.' => 'app_e_escolha_moeda',
+        'Cadastre a digital deste aparelho antes de pagar.' => 'app_e_digital_pagar',
+        'Informe a moeda e o valor do pagamento.' => 'app_e_moeda_valor',
+        'Essa origem não está disponível.' => 'app_e_origem_indisp',
+        'Confirmação expirada. Refaça o pagamento.' => 'app_e_conf_exp_pag',
+        'Origem ainda não suportada. Nada foi enviado.' => 'app_e_origem_nao_sup',
+        'Dados do pagamento inconsistentes. Nada foi enviado.' => 'app_e_pag_inconsistente',
+        'A taxa de rede subiu desde a cotação. Refaça o pagamento. Nada foi enviado.' => 'app_e_taxa_subiu',
+        'Tipo de pagamento ainda não suportado. Nada foi enviado.' => 'app_e_tipo_pag',
+        'A cotação venceu. Refaça o pagamento.' => 'app_e_cot_venceu_pag',
+        'Conferência do pedido de troca falhou. Nada foi enviado.' => 'app_e_conferencia',
+        'O cofre da THORChain mudou. Refaça o pagamento.' => 'app_e_cofre_pag',
+        'Pagamento não encontrado nesta conta.' => 'app_e_pag_nao_encontrado',
+    ];
+    static $padroes = [
+        ['/^Por segurança, saques ficam liberados a partir de (.+) UTC \\(24 h depois de trocar o endereço de saída, ativar a verificação em 2 etapas ou cadastrar uma digital nova\\)\\.$/u', 'app_e_saque_liberado', ['data']],
+        ['/^Taxa fora da faixa permitida \\(([^ ]+) a ([^ ]+) sat\\/vB\\)\\.$/u', 'app_e_taxa_faixa', ['min', 'max']],
+        ['/^Valor abaixo do mínimo da THORChain \\(([^ ]+) reais\\)\\.$/u', 'app_e_abaixo_min_thor', ['v']],
+        ['/^Sem ETH para sacar \\(fica uma reserva de ([^ ]+) ETH para o gás\\)\\.$/u', 'app_e_sem_eth_reserva', ['v']],
+        ['/^Saldo de ETH insuficiente \\(disponível ([^ ]+) ETH, já descontada a reserva de gás\\)\\.$/u', 'app_e_saldo_eth_insuf', ['v']],
+        ['/^Saldo de ([A-Z]+) insuficiente \\(disponível ([^)]+)\\)\\.$/u', 'app_e_saldo_insuf_moeda_disp', ['m', 'v']],
+        ['/^Saldo de ([A-Z]+) insuficiente\\.$/u', 'app_e_saldo_insuf_moeda', ['m']],
+        ['/^Sua conta não tem endereço ([A-Z]+)\\.$/u', 'app_e_sem_endereco_moeda', ['m']],
+        ['/^Valor acima do que resta do seu limite de 24 h \\(R\\$ ([^ ]+) de R\\$ ([^)]+)\\)\\. Você pode alterar no site, em ⚙ Configuração\\.$/u', 'app_e_limite_dia', ['v', 't']],
+        ['/^Valor acima do seu limite por pagamento \\(R\\$ ([^)]+)\\)\\. Você pode alterar no site, em ⚙ Configuração\\.$/u', 'app_e_limite_unit', ['v']],
+    ];
+    if (isset($fixos[$msg])) return [$fixos[$msg], null];
+    foreach ($padroes as [$re, $chave, $nomes]) {
+        if (preg_match($re, $msg, $m)) { $v = []; foreach ($nomes as $i => $n) $v[$n] = $m[$i + 1]; return [$chave, $v]; }
+    }
+    return null;
+}
+
 function out(array $d, int $code = 200): void {
+    if (empty($d['ok']) && isset($d['error']) && is_string($d['error']) && !isset($d['erro_chave'])) {
+        $i = app_erro_i18n($d['error']);
+        if ($i) { $d['erro_chave'] = $i[0]; if ($i[1]) $d['erro_vars'] = $i[1]; }
+    }
     http_response_code($code);
     echo json_encode($d, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;

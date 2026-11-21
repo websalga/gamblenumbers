@@ -7,6 +7,7 @@ header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 
 require __DIR__ . '/../private/config.php';
+require_once __DIR__ . '/../private/marca.php';
 
 function db() {
   global $DB_SERVER, $DB_DATABASE, $DB_USER, $DB_PASSWORD, $DB_PORT;
@@ -31,7 +32,7 @@ try {
 
   $textos = [];
   while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
-    $textos[$row['chave']] = $row['texto'];
+    $textos[$row['chave']] = gn_marca_txt((string)$row['texto']);
   }
 
   echo json_encode(['ok' => true, 'idioma' => $idioma, 'idiomas_disponiveis' => IDIOMAS_DISPONIVEIS, 'textos' => $textos]);

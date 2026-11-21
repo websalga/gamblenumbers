@@ -19,6 +19,7 @@ require_once __DIR__ . '/../../private/app_lib.php';
 require_once __DIR__ . '/../../private/seguranca_lib.php';   // espera de 24 h apos ativar 2FA ou trocar endereco
 require_once __DIR__ . '/../../private/swap_lib.php';   // trocas BTC/BCH <-> USDC/USDT (THORChain)
 require_once __DIR__ . '/../../private/pagar_lib.php';  // opcao Pagar: transferencia para qualquer endereco
+require_once __DIR__ . '/../../private/marca.php';   // nome visivel por dominio (S4F3BANK)
 
 $body   = json_decode(file_get_contents('php://input'), true);
 if (!is_array($body)) $body = [];
@@ -374,7 +375,7 @@ try {
         $ex->execute([$sid]);
         out(['ok' => true, 'publicKey' => [
             'challenge' => $ch,
-            'rp' => ['name' => 'GambleNumbers', 'id' => APP_RP_ID],
+            'rp' => ['name' => gn_marca_nome(), 'id' => APP_RP_ID],
             'user' => ['id' => b64u_enc(hex2bin($sid)), 'name' => 'conta-' . substr($sid, 0, 8), 'displayName' => 'Minha conta'],
             'pubKeyCredParams' => [['type' => 'public-key', 'alg' => -7]],
             'authenticatorSelection' => ['authenticatorAttachment' => 'platform', 'userVerification' => 'required', 'residentKey' => 'discouraged'],

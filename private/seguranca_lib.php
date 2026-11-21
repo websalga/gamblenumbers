@@ -23,6 +23,7 @@ const SEG_ESPERA_SAQUE_H = 24;
 const SEG_MAX_ERROS      = 5;
 const SEG_JANELA_MIN     = 15;
 const SEG_EMISSOR        = 'GambleNumbers';
+require_once __DIR__ . '/marca.php';   // nome do emissor por dominio (S4F3BANK em s4f3bank.com/.us)
 
 function seg_chave(): string {
     static $k = null;
@@ -225,7 +226,8 @@ function seg_iniciar(PDO $db, string $sid, string $rotulo): array {
         $db->prepare('INSERT INTO dbo.GN_2FA (session_id, pendente_cifrado, pendente_em) VALUES (?, ?, SYSUTCDATETIME())')->execute([$sid, $cif]);
     }
     $b32 = seg_base32($seg);
-    $uri = 'otpauth://totp/' . rawurlencode(SEG_EMISSOR . ':' . $rotulo) . '?secret=' . $b32 . '&issuer=' . rawurlencode(SEG_EMISSOR)
+    $emissor = gn_marca_s4f3() ? 'S4F3BANK' : SEG_EMISSOR;
+    $uri = 'otpauth://totp/' . rawurlencode($emissor . ':' . $rotulo) . '?secret=' . $b32 . '&issuer=' . rawurlencode($emissor)
          . '&algorithm=SHA1&digits=' . SEG_TOTP_DIGITOS . '&period=' . SEG_TOTP_PASSO;
     return ['segredo' => $b32, 'uri' => $uri];
 }

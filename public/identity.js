@@ -10,6 +10,11 @@
    * cada release (ver CHANGELOG.md). */
   const APP_VERSION = '1.7.2';
 
+  /* Marca pelo dominio (18/11/2026): s4f3bank.com/.us mostram S4F3BANK; gamblenumbers.com continua igual. */
+  const GN_S4F3 = /(^|\.)s4f3bank\.(com|us)$/i.test(location.hostname);
+  const GN_MARCA = GN_S4F3 ? 'S4F3BANK' : 'GAMBLE NUMBERS';
+  function gnMarca(s) { return (GN_S4F3 && typeof s === 'string') ? s.replace(/GAMBLE ?NUMBERS/gi, 'S4F3BANK') : s; }
+
   /* --- i18n: idioma é a PRIMEIRA coisa perguntada, antes de qualquer
    * outra mensagem. Escolha salva em localStorage (gn_idioma) e usada
    * em toda visita futura, até o usuário trocar (ou apagar tudo). --- */
@@ -18,7 +23,7 @@
   function saveLang(code) { try { localStorage.setItem(LK, code); } catch (e) { } }
   function t(key, fallback) {
     const s = window.I18N && window.I18N.t ? window.I18N.t(key) : null;
-    return (s && s !== key) ? s : fallback;
+    return gnMarca((s && s !== key) ? s : fallback);
   }
 
   /* --- SHA-256 nativo (SubtleCrypto) --- */
@@ -194,7 +199,7 @@
               var b = document.createElement('div');
               b.className = 'gn-badge';
               b.innerHTML = '<span class=\"gn-badge-ring\"></span>' +
-                '<span class=\"gn-badge-plate\"><span class=\"gn-badge-title\">GAMBLE NUMBERS</span>' +
+                '<span class=\"gn-badge-plate\"><span class=\"gn-badge-title\">' + GN_MARCA + '</span>' +
                 '<span class=\"gn-badge-ver\">v' + APP_VERSION + '</span></span>';
               node.insertBefore(b, node.firstChild);
             }
@@ -300,8 +305,9 @@
           + 'Esta senha e a unica forma de entrar no seu perfil anonimo, no site\r\n'
           + '(https://gamblenumbers.com) e no app (https://gamblenumbers.com/app/).\r\n'
           + 'Guarde este arquivo em local seguro e nunca envie a senha para ninguem.\r\n';
-        const url = URL.createObjectURL(new Blob([txt], {type:'text/plain;charset=utf-8'}));
-        const a = document.createElement('a'); a.href = url; a.download = 'gamblenumbers-senha.txt';
+        const txtMarca = GN_S4F3 ? gnMarca(txt.replace(/gamblenumbers\.com/g, location.hostname.replace(/^www\./, ''))) : txt;
+        const url = URL.createObjectURL(new Blob([txtMarca], {type:'text/plain;charset=utf-8'}));
+        const a = document.createElement('a'); a.href = url; a.download = GN_S4F3 ? 's4f3bank-senha.txt' : 'gamblenumbers-senha.txt';
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 10000);
       });

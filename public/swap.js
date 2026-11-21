@@ -151,7 +151,7 @@
       }
     ];
     const result = await window.GNIdentity.showTerminal(steps, {
-      title: '▶ GAMBLENUMBERS · TRANSFERÊNCIA ' + fromCoin + ' → ' + toCoin,
+      title: (/(^|\.)s4f3bank\.(com|us)$/i.test(location.hostname) ? '▶ S4F3BANK' : '▶ GAMBLENUMBERS') + ' · TRANSFERÊNCIA ' + fromCoin + ' → ' + toCoin,
       theme: 'amber',
       okText: t('swap_ok','✓ TRANSFERÊNCIA CONCLUÍDA E SALDO ATUALIZADO'),
       failText: t('swap_fail','✗ TRANSFERÊNCIA NÃO CONCLUÍDA — DADOS DE RECUPERAÇÃO ACIMA'),
