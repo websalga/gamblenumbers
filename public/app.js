@@ -659,7 +659,7 @@
       }
 
       if (modo) {
-        modo.textContent = 'Modo real · BTC + BCH';
+        modo.textContent = 'Modo real · BTC + BCH' + (this._ethLiquido(session) > 0 ? ' + ETH' : '');
         const btcPend = parseFloat(session.btc_pendente) || 0;
         const bchPend = parseFloat(session.bch_pendente) || 0;
         if (btcPend > 0 || bchPend > 0) {
@@ -675,8 +675,8 @@
       }
     }
 
-    /** Carteira Ethereum do perfil (USDC/USDT/ETH): so exibicao. Fica FORA do saldo dos robos, que opera BTC/BCH.
-     *  As trocas entre essas moedas e BTC/BCH sao feitas pelo app (aba Trocar). */
+    /** Carteira Ethereum do perfil (USDC/USDT/ETH). Desde 03/12/2026 o ETH (menos a reserva de gas) entra no
+     *  saldo real disponivel; USDC/USDT seguem so na exibicao. Trocas com BTC/BCH pelo app (aba Trocar). */
     _mostrarCarteiraEth(session) {
       const el = this.doc.getElementById('saldoEth');
       if (!el) return;
@@ -689,7 +689,8 @@
       if (usdt > 0) partes.push(f2(usdt) + ' USDT');
       if (eth > 0) partes.push(eth.toLocaleString('pt-BR', { maximumFractionDigits: 6 }) + ' ETH');
       const exib = this.operations.converterPreco(usdc + usdt + eth * px, 'USD');
-      el.textContent = 'Carteira Ethereum: ' + partes.join(' · ') + (exib > 0 ? ' (≈ ' + this._simboloMoedaExib() + exib.toFixed(2) + ')' : '') + ' · fora do saldo dos robôs';
+      const nota = eth > 0 ? ' · ETH somado ao saldo real' + ((usdc > 0 || usdt > 0) ? ' (USDC/USDT não)' : '') : ' · fora do saldo dos robôs';
+      el.textContent = 'Carteira Ethereum: ' + partes.join(' · ') + (exib > 0 ? ' (≈ ' + this._simboloMoedaExib() + exib.toFixed(2) + ')' : '') + nota;
       el.title = 'Endereço Ethereum do seu perfil: ' + session.eth_address + '\nPara trocar por BTC/BCH, use o app (aba Trocar).';
       el.hidden = false;
     }
@@ -709,7 +710,13 @@
       } catch (e) { return null; }
     }
 
-    /** Soma (BTC*preco_usd + BCH*preco_usd) das carteiras habilitadas. Retorna null se nao conseguiu nenhum preco. */
+    /** ETH do perfil que entra no saldo: saldo menos 0,0002 ETH de reserva de gas (mesma regra do identity.php). */
+    _ethLiquido(session) {
+      const eth = parseFloat(session && session.eth_saldo) || 0;
+      return (session && session.eth_address) ? Math.max(0, eth - 0.0002) : 0;
+    }
+
+    /** Soma (BTC*preco_usd + BCH*preco_usd + ETH*preco_usd) das carteiras habilitadas. Retorna null se nao conseguiu nenhum preco. */
     async _saldoRealEmUsd(session) {
       try {
         const [btcUsd, bchUsd] = await Promise.all([
@@ -719,6 +726,8 @@
         let total = 0, obtido = false;
         if (btcUsd > 0) { total += (parseFloat(session.btc_saldo) || 0) * btcUsd; obtido = true; }
         if (bchUsd > 0) { total += (parseFloat(session.bch_saldo) || 0) * bchUsd; obtido = true; }
+        const ethUsd = parseFloat(session.eth_usd) || 0;
+        if (ethUsd > 0) { total += this._ethLiquido(session) * ethUsd; obtido = true; }
         return obtido ? total : null;
       } catch (e) { return null; }
     }
