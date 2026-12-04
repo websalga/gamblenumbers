@@ -8,7 +8,7 @@
 
   /* Versao exibida no badge "chaveiro" no topo dos modais. Atualizar a
    * cada release (ver CHANGELOG.md). */
-  const APP_VERSION = '1.7.2';
+  const APP_VERSION = '3.8';
 
   /* Marca pelo dominio (18/11/2026): s4f3bank.com/.us mostram S4F3BANK; gamblenumbers.com continua igual. */
   const GN_S4F3 = /(^|\.)s4f3bank\.(com|us)$/i.test(location.hostname);
