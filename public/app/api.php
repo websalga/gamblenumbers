@@ -290,7 +290,24 @@ try {
             $sb = db()->prepare('SELECT bch_address FROM dbo.GN_Usuarios WHERE session_id=?'); $sb->execute([$sid]); $bchAddr = (string)($sb->fetchColumn() ?: '');
             if ($bchAddr !== '') { $bchConf = bch_saldo_sats($bchAddr, 1); $bchPend = bch_saldo_sats($bchAddr, 0, 0); if ($bchConf + $bchPend > 0) $precoBch = preco_bch_brl(); }
         } catch (Throwable $e) {}
+        // 04/12/2026 (app 3.8): a tela inicial mostra todas as moedas do perfil
+        $eth = $usdc = $usdt = 0.0; $px = [];
+        try {
+            $se = db()->prepare('SELECT CAST(c.balance_eth_wei / 1e18 AS float) eth, c.balance_usdc, c.balance_usdt FROM dbo.GN_Usuarios u
+                JOIN dbo.GN_ETH_AddressCache c ON c.address = u.eth_address WHERE u.session_id=?');
+            $se->execute([$sid]); $ce = $se->fetch() ?: [];
+            $eth = (float)($ce['eth'] ?? 0); $usdc = (float)($ce['balance_usdc'] ?? 0); $usdt = (float)($ce['balance_usdt'] ?? 0);
+        } catch (Throwable $e) {}
+        try {
+            $px = db()->query("SELECT (SELECT TOP 1 media_exchanges_brl FROM dbo.ETH_Snapshots WHERE ok=1 AND media_exchanges_brl>0 ORDER BY ts_utc DESC) eth,
+                (SELECT TOP 1 media_exchanges_brl FROM dbo.vw_USDC_Precos WHERE ok=1 AND media_exchanges_brl>0 ORDER BY ts_utc DESC) usdc,
+                (SELECT TOP 1 media_exchanges_brl FROM dbo.vw_USDT_Precos WHERE ok=1 AND media_exchanges_brl>0 ORDER BY ts_utc DESC) usdt")->fetch() ?: [];
+        } catch (Throwable $e) {}
+        $lb = db()->prepare("SELECT COUNT(*) FROM dbo.GN_SimLotes WHERE session_id=? AND moeda='BCH' AND ISNULL(excluido,0)=0 AND restante > 0");
+        $lb->execute([$sid]);
         out(['ok' => true,
+            'eth' => $eth, 'usdc' => $usdc, 'usdt' => $usdt, 'lotes_bch' => (int)$lb->fetchColumn(),
+            'preco_eth_brl' => (float)($px['eth'] ?? 0), 'preco_usdc_brl' => (float)($px['usdc'] ?? 0), 'preco_usdt_brl' => (float)($px['usdt'] ?? 0),
             'bch_sats' => $bchConf, 'bch_pendente_sats' => $bchPend, 'preco_bch_brl' => $precoBch, 'bch_brl' => round($bchConf / 1e8 * $precoBch, 2),
             'saldo_sats' => $conf, 'pendente_sats' => max(0, $pend), 'preco_brl' => $preco,
             'saldo_brl' => round($conf / 1e8 * $preco, 2),
@@ -308,14 +325,19 @@ try {
         if (!isset($mapa[$range])) $range = '24h';
         [$min, $bucket] = $mapa[$range];
         $bucket = (int)$bucket; $min = (int)$min;
+        // 04/12/2026 (app 3.8): moeda do grafico (lista fechada; padrao BTC)
+        $fontes = ['BTC' => 'dbo.snapshots WHERE', 'BCH' => 'dbo.BCH_Snapshots WHERE ok=1 AND', 'ETH' => 'dbo.ETH_Snapshots WHERE ok=1 AND',
+                   'USDC' => 'dbo.vw_USDC_Precos WHERE ok=1 AND', 'USDT' => 'dbo.vw_USDT_Precos WHERE ok=1 AND'];
+        $moeda = strtoupper((string)($body['moeda'] ?? 'BTC')); if (!isset($fontes[$moeda])) $moeda = 'BTC';
+        $casas = ($moeda === 'USDC' || $moeda === 'USDT') ? 4 : 2;
         $st = db()->query("SELECT DATEDIFF(MINUTE, '2000-01-01', ts_utc) / {$bucket} AS k, AVG(CAST(media_exchanges_brl AS FLOAT)) AS p
-            FROM dbo.snapshots WHERE ts_utc >= DATEADD(MINUTE, -{$min}, GETUTCDATE()) AND media_exchanges_brl > 0
+            FROM {$fontes[$moeda]} ts_utc >= DATEADD(MINUTE, -{$min}, GETUTCDATE()) AND media_exchanges_brl > 0
             GROUP BY DATEDIFF(MINUTE, '2000-01-01', ts_utc) / {$bucket} ORDER BY k");
         $pts = [];
-        foreach ($st->fetchAll() as $r) $pts[] = [(int)$r['k'] * $bucket * 60 + 946684800, round((float)$r['p'], 2)];
+        foreach ($st->fetchAll() as $r) $pts[] = [(int)$r['k'] * $bucket * 60 + 946684800, round((float)$r['p'], $casas)];
         $var = null;
         if (count($pts) > 1 && $pts[0][1] > 0) $var = round(($pts[count($pts) - 1][1] / $pts[0][1] - 1) * 100, 2);
-        out(['ok' => true, 'range' => $range, 'pontos' => $pts, 'variacao_pct' => $var, 'ultimo' => $pts ? end($pts)[1] : null]);
+        out(['ok' => true, 'range' => $range, 'moeda' => $moeda, 'pontos' => $pts, 'variacao_pct' => $var, 'ultimo' => $pts ? end($pts)[1] : null]);
     }
 
     /* ---------- robôs ---------- */

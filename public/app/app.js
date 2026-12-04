@@ -1,5 +1,5 @@
 'use strict';
-/* GambleNumbers — app (PWA). Arquivo NOVO em /app/. Só BTC.
+/* GambleNumbers — app (PWA). Arquivo NOVO em /app/. BTC, BCH, ETH, USDC e USDT.
  * Login: reaproveita identity.php (login_senha). Saque: /app/api.php + digital (WebAuthn). */
 
 /* Marca pelo dominio (18/11/2026): s4f3bank.com/.us mostram S4F3BANK; gamblenumbers.com continua igual. */
@@ -171,7 +171,7 @@ const ICONS = {
   pagar: 'M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4M8 9h3v3H8zM13 13h3v3h-3zM13 9h3M8 15h3',
 };
 /* Versao do app: aparece pequena no topo. Se o servidor tiver uma mais nova (versao.json, sem cache), o selo avisa e atualiza ao tocar. */
-const APP_VERSAO = '3.7';
+const APP_VERSAO = '3.8';
 let VERSAO_SERV = null;
 function seloVersao() {
   const nova = VERSAO_SERV && VERSAO_SERV !== APP_VERSAO;
@@ -240,62 +240,106 @@ function telaLogin(senhaDigitada) {
 }
 
 /* ---------- início ---------- */
+/* 04/12/2026 (app 3.8 / s4f3 2.1): a tela inicial mostra qualquer moeda do perfil. O usuario toca no
+ * mnemonico (BTC, BCH, ETH, USDC, USDT), como no Sacar; saldo, grafico e lotes seguem a moeda escolhida.
+ * Embaixo do saldo fica o total de todas as moedas em reais. */
+const INICIO_MOEDAS = ['BTC', 'BCH', 'ETH', 'USDC', 'USDT'];
+const NOMES_MOEDA = { BTC: 'Bitcoin', BCH: 'Bitcoin Cash', ETH: 'Ethereum', USDC: 'USD Coin', USDT: 'Tether' };
+function moedaInicioLembrada() { const m = LS.get('gn_inicio_moeda'); return INICIO_MOEDAS.includes(m) ? m : 'BTC'; }
+const brlPreco = (n, m) => (m === 'USDC' || m === 'USDT')
+  ? new Intl.NumberFormat(IDIOMA, { style: 'currency', currency: 'BRL', minimumFractionDigits: 4, maximumFractionDigits: 4 }).format(n) : brl(n);
+function saldosInicio(r) {
+  const q = {
+    BTC: { qtd: (r.saldo_sats || 0) / 1e8, sats: r.saldo_sats || 0, pend: r.pendente_sats || 0, preco: r.preco_brl || 0 },
+    BCH: { qtd: (r.bch_sats || 0) / 1e8, sats: r.bch_sats || 0, pend: r.bch_pendente_sats || 0, preco: r.preco_bch_brl || 0 },
+    ETH: { qtd: r.eth || 0, preco: r.preco_eth_brl || 0 },
+    USDC: { qtd: r.usdc || 0, preco: r.preco_usdc_brl || 0 },
+    USDT: { qtd: r.usdt || 0, preco: r.preco_usdt_brl || 0 },
+  };
+  for (const m in q) q[m].brl = q[m].qtd * q[m].preco;
+  return q;
+}
 async function telaInicio() {
   const conteudo = h('div', { class: 'col', style: 'gap:14px' }, carregando());
   shell('inicio', h('div', { class: 'row' }, h('div', {}, h('div', { class: 'mut sm' }, tt('app_sua_conta', 'Sua conta')), h('div', { style: 'font-size:20px;font-weight:600' }, tt('app_ola', 'Olá'))),
     seloVersao(),
     h('button', { class: 'btn ghost sm', type: 'button', onclick: sair }, tt('app_sair', 'Sair'))), conteudo);
   let range = '24h';
+  let moeda = moedaInicioLembrada();
   try {
     const r = await api('resumo');
+    const S = saldosInicio(r);
+    const total = INICIO_MOEDAS.reduce((a, m) => a + (S[m].brl || 0), 0);
+    const seletor = h('div', { class: 'seg', role: 'tablist', 'aria-label': tt('app_i_moeda_aria', 'Moeda exibida'), style: 'width:100%' });
+    const cardSaldo = h('div', { class: 'card', style: 'padding:20px;gap:6px' });
     const graf = h('div', {}); const chips = h('div', { class: 'chips' });
-    const precoEl = h('div', { class: 'mono', style: 'font-size:22px;font-weight:500' }, brl(r.preco_brl));
+    const tituloCot = h('div', { class: 'mut sm' });
+    const precoEl = h('div', { class: 'mono', style: 'font-size:22px;font-weight:500' }, '—');
     const varEl = h('div', { style: 'font-size:14px;font-weight:600' });
+    const lotesTit = h('div', { class: 'mut xs' }), lotesEl = h('div', { style: 'font-size:22px;font-weight:600' });
+    function mostrar() {
+      seletor.replaceChildren(...INICIO_MOEDAS.map(m => h('button', { type: 'button', role: 'tab', 'aria-selected': m === moeda ? 'true' : 'false', class: m === moeda ? 'on' : '', style: 'flex:1', title: NOMES_MOEDA[m],
+        onclick: () => { if (m !== moeda) { moeda = m; LS.set('gn_inicio_moeda', m); mostrar(); desenhar(); } } }, m)));
+      const x = S[moeda], sats = moeda === 'BTC' || moeda === 'BCH';
+      const qtd = sats ? btc(x.sats) : moeda === 'ETH' ? Number(x.qtd).toLocaleString(IDIOMA, { maximumFractionDigits: 6 }) : usd(x.qtd);
+      fill(cardSaldo,
+        h('div', { class: 'mut sm' }, tt('app_saldo_em', 'Saldo em {nome}', { nome: NOMES_MOEDA[moeda] })),
+        h('div', { class: 'big' }, qtd + ' ', h('span', { style: 'font-size:16px;color:var(--acc)' }, moeda)),
+        h('div', { style: 'font-size:15px;color:var(--tx2)' }, '≈ ' + brl(x.brl)),
+        x.pend > 0 ? h('div', { class: 'mut sm' }, tt('app_pendente', 'Pendente: {v} {moeda} (aguardando confirmação)', { v: btc(x.pend), moeda })) : null,
+        h('div', { class: 'row', style: 'margin-top:8px;padding-top:10px;border-top:1px solid var(--line)' },
+          h('span', { class: 'mut sm' }, tt('app_saldo_total', 'Total de todas as moedas')), h('span', { class: 'mono' }, '≈ ' + brl(total))),
+        h('div', { class: 'row', style: 'margin-top:10px' },
+          moeda === 'USDC' || moeda === 'USDT'
+            ? h('a', { class: 'btn', style: 'flex:1', href: '#trocar' }, tt('app_nav_trocar', 'Trocar'))
+            : h('a', { class: 'btn', style: 'flex:1', href: '#sacar/' + moeda.toLowerCase() }, tt('app_nav_sacar', 'Sacar')),
+          h('button', { class: 'btn ghost', style: 'flex:1', type: 'button', onclick: telaInicio }, tt('app_atualizar_saldo', 'Atualizar saldo'))));
+      tituloCot.textContent = tt('app_cotacao_media_m', '{m} · cotação média', { m: moeda });
+      precoEl.textContent = x.preco > 0 ? brlPreco(x.preco, moeda) : '—';
+      lotesTit.textContent = sats ? tt('app_lotes_abertos', 'Lotes abertos') : tt('app_lotes_btc_bch', 'Lotes abertos · BTC + BCH');
+      lotesEl.textContent = String(moeda === 'BTC' ? (r.lotes_abertos || 0) : moeda === 'BCH' ? (r.lotes_bch || 0) : (r.lotes_abertos || 0) + (r.lotes_bch || 0));
+    }
     async function desenhar() {
+      const mo = moeda;
       chips.replaceChildren(...['1h', '24h', '7d', '30d'].map(k => h('button', { class: 'chip' + (k === range ? ' on' : ''), type: 'button', onclick: () => { range = k; desenhar(); } }, k.replace('h', ' h').replace('d', ' d'))));
-      graf.replaceChildren(carregando(tt('app_carregando_grafico', 'Carregando gráfico…')));
+      graf.replaceChildren(carregando(tt('app_carregando_grafico', 'Carregando gráfico…'))); varEl.textContent = '';
       try {
-        const c = await api('cotacoes', { range });
+        const c = await api('cotacoes', { range, moeda: mo });
+        if (mo !== moeda) return;                    // trocou de moeda enquanto carregava
+        if (!(S[mo].preco > 0) && c.ultimo > 0) precoEl.textContent = brlPreco(c.ultimo, mo);
         const pts = c.pontos;
-        if (pts.length < 2) { graf.replaceChildren(h('div', { class: 'mut sm' }, tt('app_sem_dados', 'Sem dados suficientes neste período.'))); varEl.textContent = ''; return; }
+        if (pts.length < 2) { graf.replaceChildren(h('div', { class: 'mut sm' }, tt('app_sem_dados', 'Sem dados suficientes neste período.'))); return; }
         const W = 342, H = 150, ys = pts.map(p => p[1]), mn = Math.min(...ys), mx = Math.max(...ys), sp = (mx - mn) || 1;
         const t0 = pts[0][0], t1 = pts[pts.length - 1][0] || t0 + 1;
         const xy = pts.map(p => [((p[0] - t0) / (t1 - t0 || 1)) * W, H - 8 - ((p[1] - mn) / sp) * (H - 24)]);
         const d = xy.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
         const NS = 'http://www.w3.org/2000/svg';
         const s = document.createElementNS(NS, 'svg'); s.setAttribute('viewBox', `0 0 ${W} ${H}`); s.setAttribute('width', '100%'); s.setAttribute('role', 'img');
-        s.setAttribute('aria-label', tt('app_grafico_aria', 'Gráfico da cotação do bitcoin no período'));
+        s.setAttribute('aria-label', tt('app_grafico_aria_m', 'Gráfico da cotação de {m} no período', { m: NOMES_MOEDA[mo] }));
         const area = document.createElementNS(NS, 'path'); area.setAttribute('d', d + ` L${W},${H} L0,${H} Z`); area.setAttribute('fill', '#F5A524'); area.setAttribute('fill-opacity', '0.15');
         const ln = document.createElementNS(NS, 'path'); ln.setAttribute('d', d); ln.setAttribute('fill', 'none'); ln.setAttribute('stroke', '#F5A524'); ln.setAttribute('stroke-width', '2.2'); ln.setAttribute('stroke-linejoin', 'round');
         s.append(area, ln); graf.replaceChildren(s);
         if (c.variacao_pct != null) { varEl.textContent = (c.variacao_pct >= 0 ? '▲ ' : '▼ ') + tt('app_variacao_em', '{pct}% em {periodo}', { pct: Math.abs(c.variacao_pct).toFixed(2).replace('.', DEC()), periodo: range.replace('h', ' h').replace('d', ' d') }); varEl.style.color = c.variacao_pct >= 0 ? 'var(--ok)' : 'var(--bad)'; }
-      } catch (e) { graf.replaceChildren(h('div', { class: 'err' }, e.message)); }
+      } catch (e) { if (mo === moeda) graf.replaceChildren(h('div', { class: 'err' }, e.message)); }
     }
+    mostrar();
     conteudo.replaceChildren(
-      h('div', { class: 'card', style: 'padding:20px;gap:6px' },
-        h('div', { class: 'mut sm' }, tt('app_saldo_btc', 'Saldo em bitcoin')),
-        h('div', { class: 'big' }, btc(r.saldo_sats) + ' ', h('span', { style: 'font-size:16px;color:var(--acc)' }, 'BTC')),
-        h('div', { style: 'font-size:15px;color:var(--tx2)' }, '≈ ' + brl(r.saldo_brl)),
-        r.pendente_sats > 0 ? h('div', { class: 'mut sm' }, tt('app_pendente', 'Pendente: {v} {moeda} (aguardando confirmação)', { v: btc(r.pendente_sats), moeda: 'BTC' })) : null,
-        (r.bch_sats > 0 || r.bch_pendente_sats > 0) ? h('div', { class: 'row', style: 'margin-top:8px;padding-top:10px;border-top:1px solid var(--line)' },
-          h('span', { class: 'mut sm' }, 'Bitcoin Cash'), h('span', { class: 'mono' }, btc(r.bch_sats) + ' BCH' + (r.bch_brl > 0 ? ' · ≈ ' + brl(r.bch_brl) : ''))) : null,
-        r.bch_pendente_sats > 0 ? h('div', { class: 'mut sm' }, tt('app_pendente', 'Pendente: {v} {moeda} (aguardando confirmação)', { v: btc(r.bch_pendente_sats), moeda: 'BCH' })) : null,
-        h('div', { class: 'row', style: 'margin-top:10px' },
-          h('a', { class: 'btn', style: 'flex:1', href: '#sacar' }, tt('app_nav_sacar', 'Sacar')),
-          h('button', { class: 'btn ghost', style: 'flex:1', type: 'button', onclick: telaInicio }, tt('app_atualizar_saldo', 'Atualizar saldo')))),
+      seletor,
+      cardSaldo,
       h('div', { class: 'card' },
-        h('div', { class: 'row', style: 'align-items:flex-end' }, h('div', {}, h('div', { class: 'mut sm' }, tt('app_cotacao_media', 'BTC · cotação média')), precoEl), varEl), graf, chips),
+        h('div', { class: 'row', style: 'align-items:flex-end' }, h('div', {}, tituloCot, precoEl), varEl), graf, chips),
       h('div', { class: 'row' },
         h('div', { class: 'card', style: 'flex:1;padding:14px;gap:2px' }, h('div', { class: 'mut xs' }, tt('app_robos_ativos', 'Robôs ativos')), h('div', { style: 'font-size:22px;font-weight:600' }, r.robos_ativos, h('span', { class: 'mut', style: 'font-size:14px;font-weight:400' }, ' ' + tt('app_de_total', 'de {n}', { n: r.robos_total })))),
-        h('div', { class: 'card', style: 'flex:1;padding:14px;gap:2px' }, h('div', { class: 'mut xs' }, tt('app_lotes_abertos', 'Lotes abertos')), h('div', { style: 'font-size:22px;font-weight:600' }, r.lotes_abertos))));
+        h('div', { class: 'card', style: 'flex:1;padding:14px;gap:2px' }, lotesTit, lotesEl)));
     desenhar();
-    // Depósito aguardando confirmação: consulta a cada 15 s (também em segundo plano) e avisa quando confirmar.
-    if (r.pendente_sats > 0) {
+    // Depósito aguardando confirmação (BTC ou BCH): consulta a cada 15 s (também em segundo plano) e avisa quando confirmar.
+    if (r.pendente_sats > 0 || r.bch_pendente_sats > 0) {
       timer = setInterval(async () => {
         try {
           const n = await api('resumo');
           if (n.pendente_sats < r.pendente_sats && n.saldo_sats > r.saldo_sats) { avisarConfirmacao('dep_' + n.saldo_sats, tt('app_deposito_confirmado', 'Depósito confirmado na rede')); telaInicio(); }
-          else if (n.pendente_sats !== r.pendente_sats || n.saldo_sats !== r.saldo_sats) telaInicio();
+          else if (n.bch_pendente_sats < r.bch_pendente_sats && n.bch_sats > r.bch_sats) { avisarConfirmacao('depbch_' + n.bch_sats, tt('app_deposito_confirmado', 'Depósito confirmado na rede')); telaInicio(); }
+          else if (n.pendente_sats !== r.pendente_sats || n.saldo_sats !== r.saldo_sats || n.bch_pendente_sats !== r.bch_pendente_sats || n.bch_sats !== r.bch_sats) telaInicio();
         } catch (e) {}
       }, 15000);
     }
